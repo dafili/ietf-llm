@@ -7,8 +7,7 @@ compare-and-swap pointer / lease / slot / status keys) and a `BlobStore`
 (immutable whole-object version content), and stages materialised versions onto
 a local scratch directory. In production both are one S3-compatible bucket
 (`S3KvStore` + `S3BlobStore` over a shared `S3Bucket`); in tests they are an
-in-memory KvStore and a `file://` blob dir. The bucket layout (see
-`docs/storage.md`):
+in-memory KvStore and a `file://` blob dir. The bucket layout:
 
     corpora/<name>/pointer | lease | status    control keys (compare-and-swap)
     corpora/<name>/versions/<version>/...       immutable version content
@@ -708,7 +707,7 @@ class CloudCorpusStore(CorpusStore):
         retained, so a reaped version re-materialises on demand if read again.
         (Scratch is per-replica, so each replica reaps its own local copies; the
         durable *blobs* are reaped separately on the write path by
-        `_reap_versions` after each publish. See `docs/storage.md`.)"""
+        `_reap_versions` after each publish. See `docs/architecture.md`.)"""
         keep = {current_version} | pinned_versions_in_use(corpus)
         with _RESOLVE_LOCK:
             cached = _RESOLVE_CACHE.get((self._cache_key, corpus))

@@ -85,6 +85,17 @@ def _reset_seed_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
+def _reset_host_cooldowns() -> Iterable[None]:
+    """Clear the per-host cool-downs, which are process-global: a test that
+    drives a host to 429 must not leave the next test's requests refused."""
+    from ietf_llm.net import http_governor
+
+    http_governor.reset()
+    yield
+    http_governor.reset()
+
+
+@pytest.fixture(autouse=True)
 def _reset_health_sweep() -> None:
     """Drop the /health freshness-sweep cache before each test — it is
     process-global and would otherwise serve one test's corpora to the next."""

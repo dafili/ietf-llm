@@ -2,6 +2,7 @@ import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote
 
 from ...atomicio import atomic_open
 from ...net import http_metrics
@@ -10,6 +11,7 @@ from ...log import LogLevel, Verbosity, log
 from ...net import fetch_resource
 from ...paths import drafts_dir
 from .datatracker import (
+    _get_json,
     draft_state_slugs,
     iter_active_drafts_by_name,
     iter_group_documents,
@@ -153,33 +155,48 @@ def _resolve_draft_state(
     return None
 
 
+#: Names per `name__in` request. Matches the page size, so one chunk is one page.
+_REV_BATCH = 100
+
+
+def fetch_current_revs(
+    draft_names: List[str], verbose: Verbosity = Verbosity.STATUS
+) -> Dict[str, Optional[int]]:
+    """Resolve the current revision of each draft via the Datatracker JSON API.
+
+    One `name__in` request per `_REV_BATCH` names, through the ETag store, so
+    an unchanged chunk costs a 304 rather than a request per draft. A name
+    maps to its integer revision (7 for `-07`), or to None when Datatracker
+    answered and does not know it. A name in a chunk that could not be read
+    is absent from the result, so a caller can tell "unknown" from "could not
+    tell".
+    """
+    names = list(dict.fromkeys(draft_names))
+    revs: Dict[str, Optional[int]] = {}
+    for start in range(0, len(names), _REV_BATCH):
+        chunk = names[start : start + _REV_BATCH]
+        joined = ",".join(quote(n, safe="") for n in chunk)
+        body = _get_json(
+            f"https://datatracker.ietf.org/api/v1/doc/document/"
+            f"?name__in={joined}&limit={_REV_BATCH}"
+        )
+        if body is None:
+            continue
+        found: Dict[str, Optional[int]] = {}
+        for obj in body.get("objects") or []:
+            name, rev = obj.get("name"), obj.get("rev")
+            if isinstance(name, str) and isinstance(rev, str) and rev.isdigit():
+                found[name] = int(rev)
+        for name in chunk:
+            revs[name] = found.get(name)
+    return revs
+
+
 def fetch_current_rev(
     draft_name: str, verbose: Verbosity = Verbosity.STATUS
 ) -> Optional[int]:
-    """Resolve a draft's current revision via the Datatracker JSON API.
-
-    Returns the integer revision (e.g. 7 for `-07`) or None on
-    failure. Used for `--draft` additions where we don't know what
-    revisions exist without asking.
-    """
-    url = (
-        f"https://datatracker.ietf.org/api/v1/doc/document/"
-        f"{draft_name}/?format=json"
-    )
-    res = fetch_resource(url)
-    if not res:
-        return None
-    try:
-        body = res.json()
-    except ValueError:
-        return None
-    rev = body.get("rev") if isinstance(body, dict) else None
-    if not isinstance(rev, str) or not rev.isdigit():
-        return None
-    try:
-        return int(rev)
-    except ValueError:
-        return None
+    """Resolve one draft's current revision, or None if unknown or unreadable."""
+    return fetch_current_revs([draft_name], verbose).get(draft_name)
 
 
 def validate_draft_names(
@@ -194,9 +211,12 @@ def validate_draft_names(
     lookup; the returned list preserves the user's original casing /
     form so the persisted value matches what they typed.
     """
+    candidates = [normalize_draft_name(raw) for raw in names]
+    revs = fetch_current_revs(
+        [c for c in candidates if c.startswith("draft-")], verbose
+    )
     valid: List[str] = []
-    for raw in names:
-        normalised = normalize_draft_name(raw)
+    for raw, normalised in zip(names, candidates, strict=True):
         if not normalised.startswith("draft-"):
             log(
                 f"--draft {raw!r}: doesn't look like a draft name; " "not persisting.",
@@ -204,8 +224,7 @@ def validate_draft_names(
                 level=LogLevel.STATUS,
             )
             continue
-        rev = fetch_current_rev(normalised, verbose)
-        if rev is None:
+        if revs.get(normalised) is None:
             log(
                 f"--draft {raw}: Datatracker doesn't know this "
                 "draft; not persisting.",
@@ -356,8 +375,11 @@ def process_extra_drafts(
     updated: List[str] = []
     out_dir = drafts_dir(destination)
     os.makedirs(out_dir, exist_ok=True)
-    for raw in draft_names:
-        name = normalize_draft_name(raw)
+    candidates = [(raw, normalize_draft_name(raw)) for raw in draft_names]
+    revs = fetch_current_revs(
+        [n for _, n in candidates if n.startswith("draft-")], verbose
+    )
+    for raw, name in candidates:
         if not name.startswith("draft-"):
             log(
                 f"--draft {raw!r}: doesn't look like a draft name; skipping.",
@@ -365,7 +387,7 @@ def process_extra_drafts(
                 level=LogLevel.STATUS,
             )
             continue
-        max_rev = fetch_current_rev(name, verbose)
+        max_rev = revs.get(name)
         if max_rev is None:
             log(
                 f"--draft {name}: Datatracker doesn't know this draft; " "skipping.",

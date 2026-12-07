@@ -120,7 +120,7 @@ def test_validate_draft_names_drops_unresolved(
     from ietf_llm.gather.sources import drafts
     from ietf_llm.log import Verbosity
 
-    def fake_fetch_current_revs(names: list[str], _verbose: object) -> object:
+    def fake_fetch_current_revs(names: list[str]) -> object:
         return {n: (7 if n == "draft-real-thing" else None) for n in names}
 
     monkeypatch.setattr(  # type: ignore[attr-defined]
